@@ -1,0 +1,29 @@
+services:
+  - type: web
+    name: product-sentiment-api
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: uvicorn backend.main:app --host 0.0.0.0 --port $PORT
+    healthCheckPath: /api/health
+    envVars:
+      - key: APP_ENV
+        value: production
+      - key: AI_PROVIDER
+        value: gemini
+      - key: AI_MODEL
+        value: gemini-4-hydrogen
+      - key: GEMINI_API_KEY
+        sync: false
+      - key: ANTHROPIC_API_KEY
+        sync: false
+      - key: OPENAI_API_KEY
+        sync: false
+      - key: CORS_ORIGINS
+        sync: false
+      - key: DATABASE_PATH
+        value: ./data/sentiment_reviews.db
+      - key: PROMPT_VERSION
+        value: "1.0.0"
+      - key: PROMPT_FILE
+        value: ./prompts/sentiment_prompt.txt
