@@ -41,7 +41,7 @@ def resolve_request_settings(request: Request) -> Settings:
     return request.app.state.session_vault.resolve_settings(request.app.state.settings, sid)
 
 
-@router.get("/health")
+@router.api_route("/health", methods=["GET", "HEAD"])
 def health_check(request: Request) -> dict:
     """Lightweight liveness & database readiness check."""
     db_ok = request.app.state.db.health_check()

@@ -157,7 +157,7 @@ def create_app(
         if assets_dir.exists():
             app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="frontend-assets")
 
-        @app.get("/{full_path:path}", include_in_schema=False)
+        @app.api_route("/{full_path:path}", methods=["GET", "HEAD"], include_in_schema=False)
         def serve_spa(full_path: str):
             if full_path.startswith(("api/", "docs", "redoc", "openapi.json")):
                 raise HTTPException(status_code=404, detail="Not found")
@@ -166,7 +166,7 @@ def create_app(
                 return FileResponse(str(candidate))
             return FileResponse(str(index_html))
     else:
-        @app.get("/", tags=["System"])
+        @app.api_route("/", methods=["GET", "HEAD"], tags=["System"])
         def root() -> dict:
             return {
                 "service": app_settings.app_name,

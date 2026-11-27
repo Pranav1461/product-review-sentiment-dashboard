@@ -38,6 +38,8 @@ def test_system_and_safe_config_never_expose_secrets(test_settings: Settings):
     assert health.status_code == 200
     assert health.json()["status"] == "healthy"
     assert health.json()["ai_configured"] is True
+    assert client.head("/api/health").status_code == 200
+    assert client.head("/").status_code == 200
 
     cfg = client.get("/api/config")
     assert cfg.status_code == 200
