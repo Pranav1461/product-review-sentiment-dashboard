@@ -5,6 +5,24 @@
 
 const RAW_BASE = (import.meta.env.VITE_API_BASE_URL || '').trim().replace(/\/+$/, '');
 const API_BASE = RAW_BASE ? `${RAW_BASE}/api` : '/api';
+const SESSION_STORAGE_KEY = 'sp_session_id';
+
+function getSessionId() {
+  try {
+    return window.sessionStorage.getItem(SESSION_STORAGE_KEY) || '';
+  } catch {
+    return '';
+  }
+}
+
+function setSessionId(sid) {
+  try {
+    if (sid) window.sessionStorage.setItem(SESSION_STORAGE_KEY, sid);
+    else window.sessionStorage.removeItem(SESSION_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors in restricted contexts
+  }
+}
 
 export class ApiError extends Error {
   constructor(message, status, details = null) {
@@ -24,11 +42,16 @@ async function request(path, options = {}) {
   if (!(options.body instanceof FormData) && !headers['Content-Type']) {
     headers['Content-Type'] = 'application/json';
   }
+  const sid = getSessionId();
+  if (sid) {
+    headers['X-Session-Id'] = sid;
+  }
 
   try {
     const res = await fetch(`${API_BASE}${path}`, {
       ...options,
       headers,
+      credentials: 'include',
       signal: options.signal || controller.signal,
     });
 
@@ -46,6 +69,10 @@ async function request(path, options = {}) {
         (typeof payload === 'string' && payload) ||
         `Request failed with status ${res.status}`;
       throw new ApiError(msg, res.status, payload);
+    }
+
+    if (payload && typeof payload === 'object' && payload.session_id) {
+      setSessionId(payload.session_id);
     }
 
     return payload;

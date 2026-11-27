@@ -49,12 +49,23 @@ class SentimentService:
         self.settings = settings
         self.provider_factory = provider_factory
 
-    def _get_provider(self) -> BaseAIProvider:
-        return self.provider_factory(self.settings)
+    def _get_provider(self, runtime_settings: Optional[Settings] = None) -> BaseAIProvider:
+        cfg = runtime_settings or self.settings
+        if not cfg.is_ai_configured:
+            raise AIConfigurationError(
+                f"AI provider '{cfg.ai_provider}' needs an API key. Add your own key in Settings to continue."
+            )
+        return self.provider_factory(cfg)
 
-    async def _invoke_provider_with_backoff(self, provider: BaseAIProvider, prompt: str) -> str:
+    async def _invoke_provider_with_backoff(
+        self,
+        provider: BaseAIProvider,
+        prompt: str,
+        runtime_settings: Optional[Settings] = None,
+    ) -> str:
         """Call AI provider with bounded exponential backoff on rate limits or transient outages."""
-        attempts = max(1, self.settings.ai_max_retries + 1)
+        cfg = runtime_settings or self.settings
+        attempts = max(1, cfg.ai_max_retries + 1)
         last_error: Optional[AIProviderError] = None
 
         for attempt in range(attempts):
@@ -75,12 +86,13 @@ class SentimentService:
         self,
         provider: BaseAIProvider,
         chunk_items: list[dict[str, Optional[str]]],
+        runtime_settings: Optional[Settings] = None,
     ) -> tuple[dict[str, AIReviewClassification], dict[str, str]]:
         """Classify a chunk of reviews with one structured JSON repair/retry if validation fails."""
         chunk_ids = [item["review_id"] for item in chunk_items if item["review_id"]]
         prompt = self.prompt_service.build_classification_prompt(chunk_items)
 
-        raw_text = await self._invoke_provider_with_backoff(provider, prompt)
+        raw_text = await self._invoke_provider_with_backoff(provider, prompt, runtime_settings)
 
         valid_map: dict[str, AIReviewClassification] = {}
         failed_map: dict[str, str] = {}
@@ -106,7 +118,7 @@ class SentimentService:
                 previous_output=raw_text,
             )
             try:
-                retry_raw = await self._invoke_provider_with_backoff(provider, repair_prompt)
+                retry_raw = await self._invoke_provider_with_backoff(provider, repair_prompt, runtime_settings)
                 retry_outcome = validate_ai_response(retry_raw, retry_ids_list)
                 valid_map.update(retry_outcome.valid_results)
                 failed_map.update(retry_outcome.failed_reasons)
@@ -119,7 +131,11 @@ class SentimentService:
 
         return valid_map, failed_map
 
-    async def analyze_single(self, request: SingleReviewRequest) -> ReviewRecord:
+    async def analyze_single(
+        self,
+        request: SingleReviewRequest,
+        runtime_settings: Optional[Settings] = None,
+    ) -> ReviewRecord:
         """Analyze one product review and persist the result."""
         if not request.force_reanalyze:
             content_hash = compute_content_hash(request.product_name, request.review_text)
@@ -127,7 +143,7 @@ class SentimentService:
             if existing:
                 return existing
 
-        provider = self._get_provider()
+        provider = self._get_provider(runtime_settings)
         review_id = f"rev_{uuid4().hex[:12]}"
         item_payload = [
             {
@@ -139,7 +155,7 @@ class SentimentService:
         ]
 
         try:
-            valid_map, failed_map = await self._classify_chunk_with_retry(provider, item_payload)
+            valid_map, failed_map = await self._classify_chunk_with_retry(provider, item_payload, runtime_settings)
         except AIConfigurationError:
             raise
         except AIProviderError as exc:
@@ -201,13 +217,17 @@ class SentimentService:
             source_type="single",
         )
 
-    async def retry_review(self, review_id: str) -> Optional[ReviewRecord]:
+    async def retry_review(
+        self,
+        review_id: str,
+        runtime_settings: Optional[Settings] = None,
+    ) -> Optional[ReviewRecord]:
         """Retry sentiment analysis on a stored review (typically a failed one)."""
         existing = self.db.get_review(review_id)
         if not existing:
             return None
 
-        provider = self._get_provider()
+        provider = self._get_provider(runtime_settings)
         item_payload = [
             {
                 "review_id": review_id,
@@ -218,7 +238,7 @@ class SentimentService:
         ]
 
         try:
-            valid_map, failed_map = await self._classify_chunk_with_retry(provider, item_payload)
+            valid_map, failed_map = await self._classify_chunk_with_retry(provider, item_payload, runtime_settings)
         except AIConfigurationError:
             raise
         except AIProviderError as exc:
@@ -287,14 +307,16 @@ class SentimentService:
         source_type: str = "batch",
         filename: Optional[str] = None,
         force_reanalyze: bool = False,
+        runtime_settings: Optional[Settings] = None,
     ) -> BatchSummaryResponse:
         """Process multiple reviews in configurable chunks, preserving partial successes."""
-        if len(items) > self.settings.max_batch_reviews:
+        cfg = runtime_settings or self.settings
+        if len(items) > cfg.max_batch_reviews:
             raise ValueError(
-                f"Batch size {len(items)} exceeds maximum allowed ({self.settings.max_batch_reviews})."
+                f"Batch size {len(items)} exceeds maximum allowed ({cfg.max_batch_reviews})."
             )
 
-        provider = self._get_provider()
+        provider = self._get_provider(cfg)
         batch_id = f"batch_{uuid4().hex[:12]}"
         batch_meta = self.db.create_batch(
             batch_id=batch_id,
@@ -330,7 +352,7 @@ class SentimentService:
             assigned_id = f"rev_{uuid4().hex[:12]}"
             to_process.append((idx, assigned_id, item, content_hash))
 
-        chunk_size = self.settings.batch_chunk_size
+        chunk_size = cfg.batch_chunk_size
         chunks = [to_process[i : i + chunk_size] for i in range(0, len(to_process), chunk_size)]
         semaphore = asyncio.Semaphore(2)
 
@@ -348,7 +370,7 @@ class SentimentService:
                     for _, rid, item, _ in chunk
                 ]
                 try:
-                    valid_map, failed_map = await self._classify_chunk_with_retry(provider, payload)
+                    valid_map, failed_map = await self._classify_chunk_with_retry(provider, payload, cfg)
                 except AIProviderError as exc:
                     valid_map = {}
                     failed_map = {rid: str(exc) for _, rid, _, _ in chunk}

@@ -6,6 +6,7 @@ from typing import Optional
 
 from fastapi import APIRouter, File, Form, HTTPException, Query, Request, UploadFile, status
 
+from backend.routes.system import resolve_request_settings
 from backend.schemas.sentiment_schema import (
     BatchReviewRequest,
     BatchSummaryResponse,
@@ -50,7 +51,7 @@ async def analyze_single_review(payload: SingleReviewRequest, request: Request) 
         )
 
     try:
-        return await service.analyze_single(payload)
+        return await service.analyze_single(payload, runtime_settings=resolve_request_settings(request))
     except AIProviderError as exc:
         _raise_http_for_provider_error(exc)
 
@@ -79,6 +80,7 @@ async def analyze_batch_reviews(payload: BatchReviewRequest, request: Request) -
             payload.reviews,
             source_type="batch",
             force_reanalyze=payload.force_reanalyze,
+            runtime_settings=resolve_request_settings(request),
         )
     except ValueError as exc:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
@@ -151,6 +153,7 @@ async def analyze_csv_reviews(
             source_type="csv",
             filename=parsed.filename,
             force_reanalyze=force_reanalyze,
+            runtime_settings=resolve_request_settings(request),
         )
     except AIProviderError as exc:
         _raise_http_for_provider_error(exc)
@@ -161,7 +164,7 @@ async def retry_failed_review(review_id: str, request: Request) -> ReviewRecord:
     """Retry sentiment classification for an existing review record."""
     service = request.app.state.sentiment_service
     try:
-        updated = await service.retry_review(review_id)
+        updated = await service.retry_review(review_id, runtime_settings=resolve_request_settings(request))
     except AIProviderError as exc:
         _raise_http_for_provider_error(exc)
 

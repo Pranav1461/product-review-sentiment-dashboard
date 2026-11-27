@@ -103,6 +103,48 @@ def test_fetch_models_endpoint(monkeypatch, test_settings: Settings):
     assert "test-key-valid" not in resp.text
 
 
+def test_multi_user_byok_session_isolation(tmp_path):
+    from fastapi.testclient import TestClient
+    from backend.main import create_app
+
+    byok_settings = Settings(
+        app_env="production",
+        allow_server_key_fallback=False,
+        serve_frontend="false",
+        gemini_api_key="host-key-must-not-be-used",
+        database_path=str(tmp_path / "byok.db"),
+        prompt_file=str(test_settings_prompt := (Settings().resolved_prompt_path)),
+        rate_limit_requests_per_minute=0,
+    )
+    assert test_settings_prompt.exists()
+    app = create_app(custom_settings=byok_settings, provider_factory=lambda _s: FakeAIProvider(_smart_mock_handler))
+
+    client_a = TestClient(app)
+    client_b = TestClient(app)
+
+    # Host key is never used in BYOK mode
+    assert client_a.get("/api/config").json()["ai_configured"] is False
+    assert client_a.get("/api/config").json()["byok_only"] is True
+    assert client_b.get("/api/config").json()["ai_configured"] is False
+
+    # User A saves their own key
+    save_a = client_a.post(
+        "/api/config/credentials",
+        json={"ai_provider": "gemini", "ai_model": "gemini-3.1-flash-lite", "api_key": "user-a-key-123"},
+    )
+    assert save_a.status_code == 200
+    sid_a = save_a.json()["session_id"]
+    assert "user-a-key-123" not in save_a.text
+
+    # User A sees configured=True, User B still sees configured=False
+    assert client_a.get("/api/config", headers={"X-Session-Id": sid_a}).json()["ai_configured"] is True
+    assert client_b.get("/api/config").json()["ai_configured"] is False
+
+    # User B cannot analyze using User A's or host's key
+    blocked_b = client_b.post("/api/analyze/single", json={"product_name": "Lamp", "review_text": "Nice"})
+    assert blocked_b.status_code == 503
+
+
 def test_single_batch_reviews_and_analytics_flow(test_settings: Settings):
     client = make_test_client(test_settings, FakeAIProvider(_smart_mock_handler))
 

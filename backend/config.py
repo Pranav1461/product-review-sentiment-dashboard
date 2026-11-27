@@ -56,6 +56,8 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     rate_limit_requests_per_minute: int = 60
     max_request_body_bytes: int = 6 * 1024 * 1024
+    allow_server_key_fallback: bool = True
+    serve_frontend: str = "auto"
 
     @field_validator("ai_provider", mode="before")
     @classmethod
@@ -200,6 +202,7 @@ class Settings(BaseSettings):
             "app_name": self.app_name,
             "app_version": self.app_version,
             "environment": self.app_env,
+            "byok_only": not self.allow_server_key_fallback,
             "ai_provider": self.ai_provider,
             "ai_model": self.resolved_model,
             "ai_configured": self.is_ai_configured,

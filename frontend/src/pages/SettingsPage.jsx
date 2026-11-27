@@ -210,7 +210,9 @@ export function SettingsPage({ health, config, connectionError, onConfigUpdated 
               AI Provider, API Key & Model Selection
             </h2>
             <p className="panel-subtitle">
-              Add your free or paid API key, fetch every model available on your key, and switch models anytime.
+              {config?.byok_only
+                ? 'Private session mode: add your own free or paid API key. Your key stays isolated to your session and is never shared with other visitors.'
+                : 'Add your free or paid API key, fetch every model available on your key, and switch models anytime.'}
             </p>
           </div>
           {config?.ai_configured ? (

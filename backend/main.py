@@ -1,4 +1,4 @@
-"""FastAPI application entrypoint, middleware, lifespan setup, and safe error handling."""
+"""FastAPI application entrypoint, middleware, BYOK session vault, and single-URL static hosting."""
 
 from __future__ import annotations
 
@@ -6,19 +6,22 @@ import logging
 import time
 from collections import defaultdict, deque
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import Callable, Optional
 
-from fastapi import FastAPI, Request, status
+from fastapi import FastAPI, HTTPException, Request, status
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
 
-from backend.config import Settings, configure_logging
+from backend.config import PROJECT_ROOT, Settings, configure_logging
 from backend.config import settings as default_settings
 from backend.database.db import DatabaseManager
 from backend.routes import analysis, analytics, reviews, system
 from backend.services.ai_service import BaseAIProvider, create_ai_provider
 from backend.services.prompt_service import PromptService
 from backend.services.sentiment_service import SentimentService
+from backend.services.session_vault import SessionVault
 
 logger = logging.getLogger(__name__)
 
@@ -63,17 +66,18 @@ def create_app(
         settings=app_settings,
         provider_factory=provider_factory,
     )
+    session_vault = SessionVault()
     rate_limiter = SlidingWindowRateLimiter(app_settings.rate_limit_requests_per_minute)
 
     @asynccontextmanager
-    async def lifespan(app_instance: FastAPI):
+    async def lifespan(_app_instance: FastAPI):
         db.initialize()
         prompt_service.load_template()
         logger.info(
-            "Startup complete | provider=%s | model=%s | ai_configured=%s",
+            "Startup complete | provider=%s | model=%s | byok_only=%s",
             app_settings.ai_provider,
             app_settings.resolved_model,
-            app_settings.is_ai_configured,
+            not app_settings.allow_server_key_fallback,
         )
         yield
 
@@ -82,7 +86,7 @@ def create_app(
         version=app_settings.app_version,
         description=(
             "Full-stack Generative AI Product Review Sentiment Analysis API with structured JSON "
-            "validation, SQLite persistence, CSV batch processing, and aspect-level analytics."
+            "validation, SQLite persistence, CSV batch processing, and isolated BYOK sessions."
         ),
         docs_url="/docs",
         redoc_url="/redoc",
@@ -93,16 +97,16 @@ def create_app(
     app.state.db = db
     app.state.prompt_service = prompt_service
     app.state.sentiment_service = sentiment_service
+    app.state.session_vault = session_vault
 
-    # Ensure state is initialized immediately even if TestClient doesn't enter lifespan in edge cases
     db.initialize()
 
     app.add_middleware(
         CORSMiddleware,
         allow_origins=app_settings.cors_origin_list,
-        allow_credentials=False,
+        allow_credentials=True,
         allow_methods=["GET", "POST", "DELETE", "OPTIONS"],
-        allow_headers=["Content-Type", "Accept"],
+        allow_headers=["Content-Type", "Accept", "X-Session-Id"],
     )
 
     @app.middleware("http")
@@ -136,19 +140,40 @@ def create_app(
             content={"detail": "An unexpected internal error occurred. Please try again."},
         )
 
-    @app.get("/", tags=["System"])
-    def root() -> dict:
-        return {
-            "service": app_settings.app_name,
-            "version": app_settings.app_version,
-            "docs": "/docs",
-            "health": "/api/health",
-        }
-
     app.include_router(system.router)
     app.include_router(analysis.router)
     app.include_router(reviews.router)
     app.include_router(analytics.router)
+
+    dist_dir = PROJECT_ROOT / "frontend" / "dist"
+    index_html = dist_dir / "index.html"
+    should_serve_spa = (
+        app_settings.serve_frontend.lower() == "true"
+        or (app_settings.serve_frontend.lower() == "auto" and app_settings.app_env == "production")
+    ) and index_html.exists()
+
+    if should_serve_spa:
+        assets_dir = dist_dir / "assets"
+        if assets_dir.exists():
+            app.mount("/assets", StaticFiles(directory=str(assets_dir)), name="frontend-assets")
+
+        @app.get("/{full_path:path}", include_in_schema=False)
+        def serve_spa(full_path: str):
+            if full_path.startswith(("api/", "docs", "redoc", "openapi.json")):
+                raise HTTPException(status_code=404, detail="Not found")
+            candidate: Path = (dist_dir / full_path).resolve()
+            if full_path and candidate.is_file() and str(candidate).startswith(str(dist_dir.resolve())):
+                return FileResponse(str(candidate))
+            return FileResponse(str(index_html))
+    else:
+        @app.get("/", tags=["System"])
+        def root() -> dict:
+            return {
+                "service": app_settings.app_name,
+                "version": app_settings.app_version,
+                "docs": "/docs",
+                "health": "/api/health",
+            }
 
     return app
 
